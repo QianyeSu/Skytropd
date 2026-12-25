@@ -8,14 +8,13 @@ try:
     from scipy.integrate import cumulative_trapezoid as cumtrapz
 except ImportError:
     from scipy.integrate import cumtrapz
-from scipy.interpolate import interp1d
 
 from ._fortran_zero_crossing import fortran_zero_crossing
 
 try:
     trapezoid = np.trapezoid
 except AttributeError:
-    trapezoid = np.trapz
+    trapezoid = getattr(np, "trapz")
 
 EARTH_RADIUS = 6371220.0
 GRAV = 9.80616
@@ -163,7 +162,7 @@ def find_nearest(
     else:
         argmin = np.nanargmin
 
-    nearest_inds: np.ndarray = argmin(np.abs(array - value), axis=axis)  # type: ignore
+    nearest_inds: np.ndarray = argmin(np.abs(array - value), axis=axis)
 
     return nearest_inds
 
@@ -433,8 +432,8 @@ def TropD_Calculate_TropopauseHeight(
     COMPUTE_Z = Z is not None
 
     T = np.atleast_2d(T)
-    if COMPUTE_Z:
-        Z = np.atleast_2d(Z)  # type: ignore
+    if Z is not None:
+        Z = np.atleast_2d(Z)
     if T.shape[-1] != P.size:
         raise ValueError(
             f"last axis of temperature data, size {T.shape[-1]}, "

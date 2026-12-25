@@ -157,7 +157,7 @@ class MesonBuildExt(build_ext):
 
     def _find_artifact(self, build_dir: Path, stem: str) -> Path:
         suffixes = (".pyd", ".so", ".dylib")
-        matches = []
+        matches: list[Path] = []
         for suffix in suffixes:
             matches.extend(build_dir.rglob(f"{stem}*{suffix}"))
         if not matches:

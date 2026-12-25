@@ -8,32 +8,110 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 env:
+  PYTHONDONTWRITEBYTECODE: "1"
   PYTEST_ARGS: >-
     testing/test_functions.py
     testing/test_metrics.py
     testing/test_xarray_metrics.py
     testing/test_import_alias.py
+    testing/test_fortran_zero_crossing.py
 
 jobs:
+  hygiene-check:
+    name: Hygiene (ruff, mypy, actionlint, privacy)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Lint Python with Ruff
+        uses: astral-sh/ruff-action@v3
+        with:
+          args: "check --no-cache skytropd testing setup.py"
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Static type check with Mypy
+        run: |
+          set -euo pipefail
+          python -B -m pip install --upgrade pip pyyaml mypy numpy xarray
+          python -B -m mypy --config-file pyproject.toml --no-incremental --cache-dir /dev/null skytropd testing setup.py
+
+      - name: Lint GitHub Actions workflows with actionlint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          gh release download --repo rhysd/actionlint --pattern '*_linux_amd64.tar.gz' --dir "$RUNNER_TEMP/actionlint"
+          tar -xzf "$RUNNER_TEMP/actionlint"/*_linux_amd64.tar.gz -C "$RUNNER_TEMP/actionlint" actionlint
+          "$RUNNER_TEMP/actionlint/actionlint"
+
+      - name: Privacy, YAML, and workflow guardrail scan
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import pathlib
+          import re
+          import subprocess
+          import yaml
+
+          for wf in sorted(pathlib.Path(".github/workflows").glob("*.yml")):
+              yaml.safe_load(wf.read_text(encoding="utf-8"))
+              wf_text = wf.read_text(encoding="utf-8")
+              assert ("|" + "| true") not in wf_text, f"Forbidden error masking in {wf}"
+
+          forbidden_literals = [
+              "/" + "Users/",
+              "/" + "Volumes/",
+              "gdou_" + "sugon",
+              "qy" + "su",
+          ]
+          forbidden_re = re.compile(r"\bcompute\d+\b")
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          for rel in tracked:
+              path = pathlib.Path(rel)
+              if not path.is_file() or path.suffix in {".nc", ".png", ".svg", ".pdf", ".ipynb"}:
+                  continue
+              text = path.read_text(encoding="utf-8", errors="ignore")
+              for tok in forbidden_literals:
+                  assert tok not in text, f"Forbidden private string {tok!r} in {rel}"
+              m = forbidden_re.search(text)
+              assert m is None, f"Forbidden private host token {m.group(0)!r} in {rel}"
+          print("HYGIENE_GUARDRAILS_OK")
+          PY
+
   source-tests:
     name: Source tests (${{ matrix.os }} / Python ${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14, macos-15-intel]
+        os: [ubuntu-24.04, macos-14, macos-15-intel, windows-latest]
         python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -57,26 +135,85 @@ jobs:
           test -n "${C_BIN}"
           test -n "${F_BIN}"
           echo "${GCC_BIN_DIR}" >> "$GITHUB_PATH"
-          echo "CC=${C_BIN}" >> "$GITHUB_ENV"
-          echo "FC=${F_BIN}" >> "$GITHUB_ENV"
-          echo "F77=${F_BIN}" >> "$GITHUB_ENV"
-          echo "F90=${F_BIN}" >> "$GITHUB_ENV"
+          {
+            echo "CC=${C_BIN}"
+            echo "FC=${F_BIN}"
+            echo "F77=${F_BIN}"
+            echo "F90=${F_BIN}"
+          } >> "$GITHUB_ENV"
 
-      - name: Install dependencies
+      - name: Install Windows MSYS2 toolchain
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-gcc-fortran
+
+      - name: Configure Windows toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          function Resolve-MsysTool([string]$name) {
+            $candidates = @(
+              (Join-Path $env:RUNNER_TEMP "msys64\ucrt64\bin\$name.exe"),
+              "D:\a\_temp\msys64\ucrt64\bin\$name.exe",
+              "C:\msys64\ucrt64\bin\$name.exe"
+            )
+            foreach ($candidate in $candidates) {
+              if (Test-Path $candidate) {
+                return (Resolve-Path $candidate).Path
+              }
+            }
+            throw "Could not resolve MSYS2 UCRT64 tool: $name.exe"
+          }
+          $gcc = Resolve-MsysTool "gcc"
+          $gfortran = Resolve-MsysTool "gfortran"
+          $ucrtBin = Split-Path $gcc -Parent
+          $ucrtBin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "UCRT_BIN=$ucrtBin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "CC=$($gcc -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "FC=$($gfortran -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "F77=$($gfortran -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "F90=$($gfortran -replace '\\','/')" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install dependencies (Unix)
+        if: runner.os != 'Windows'
         env:
           PIP_PREFER_BINARY: "1"
           PIP_ONLY_BINARY: "numpy,scipy"
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e .
-          python -m pip install pytest xarray
+          python -B -m pip install --upgrade pip
+          python -B -m pip install -e .
+          python -B -m pip install pytest xarray
+
+      - name: Build and install wheel (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          PIP_PREFER_BINARY: "1"
+          PIP_ONLY_BINARY: "numpy,scipy"
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -B -m pip install --upgrade pip wheel setuptools numpy meson ninja scipy delvewheel pytest xarray
+          python -B -m pip wheel --no-deps --no-build-isolation -w dist-raw .
+          $whl = (Get-ChildItem dist-raw\*.whl | Select-Object -First 1).FullName
+          python -B -m delvewheel repair --add-path "$env:UCRT_BIN" -w dist $whl
+          $repaired = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
+          python -B -m pip install --no-deps --force-reinstall $repaired
+          Rename-Item skytropd _skytropd_src
+          $installedPkg = python -B -c "import pathlib, sysconfig; print(pathlib.Path(sysconfig.get_path('platlib')) / 'skytropd')"
+          Copy-Item -Recurse -Force ValidationData "$installedPkg\ValidationData"
 
       - name: Run tests
-        run: python -m pytest -q -p no:cacheprovider ${{ env.PYTEST_ARGS }}
+        run: python -B -m pytest -q -p no:cacheprovider ${{ env.PYTEST_ARGS }}
 
   manylinux-tests:
     name: Manylinux tests (${{ matrix.manylinux-image }} / ${{ matrix.python-tag }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -93,6 +230,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Build wheel in manylinux container
         shell: bash
@@ -100,31 +239,49 @@ jobs:
           docker run --rm \
             -e MANYLINUX_IMAGE="${{ matrix.manylinux-image }}" \
             -e PYBIN="${PYBIN}" \
+            -e PYTHONDONTWRITEBYTECODE="1" \
+            -e PIP_PREFER_BINARY="1" \
+            -e PIP_ONLY_BINARY="numpy,scipy" \
             -v "${PWD}:/project" \
             -w /project \
             "${IMAGE}" \
             bash -lc '
               set -euxo pipefail
               test -x "${PYBIN}/python"
-              "${PYBIN}/python" -m pip install --upgrade pip
-              "${PYBIN}/python" -m pip install build
+              "${PYBIN}/python" -B -m pip install --upgrade pip
+              "${PYBIN}/python" -B -m pip install build
               rm -rf dist build
-              "${PYBIN}/python" -m build --wheel
+              "${PYBIN}/python" -B -m build --wheel
             '
           sudo chown -R "$(id -u):$(id -g)" dist build
 
       - name: Verify wheel contents
         shell: bash
         run: |
-          python3 - <<'PY'
+          python3 -B - <<'PY'
           import pathlib
+          import re
           import zipfile
 
           wheel = next(pathlib.Path('dist').glob('*.whl'))
+          allow = re.compile(
+              r"^(skytropd/([^/]+\.(py|pyi)|_zero_crossing_backend[^/]*)|skytropd-[^/]+\.dist-info/.+)$"
+          )
+          forbidden_suffixes = (".f90", ".c", ".o", ".pyc")
           with zipfile.ZipFile(wheel) as zf:
               names = set(zf.namelist())
+              for name in sorted(names):
+                  if name.endswith("/"):
+                      continue
+                  assert allow.match(name), f"Disallowed wheel entry in {wheel.name}: {name}"
+                  assert not name.endswith(forbidden_suffixes), f"Source/bytecode leak in {wheel.name}: {name}"
+                  assert "__pycache__" not in name, f"__pycache__ leak in {wheel.name}: {name}"
+                  assert "ValidationData" not in name and "ValidationMetrics" not in name, (
+                      f"Validation artifact leak in {wheel.name}: {name}"
+                  )
           required = {
               'skytropd/__init__.py',
+              'skytropd/_zero_crossing_backend.pyi',
               'skytropd/functions.py',
               'skytropd/metrics.py',
               'skytropd/tutorial.py',
@@ -132,13 +289,6 @@ jobs:
           missing = sorted(required - names)
           if missing:
               raise SystemExit(f'Missing files in wheel: {missing}')
-          forbidden = sorted(
-              name for name in names
-              if name.startswith('skytropd/ValidationData/')
-              or name.startswith('skytropd/ValidationMetrics/')
-          )
-          if forbidden:
-              raise SystemExit(f'Unexpected validation resources in wheel: {forbidden[:5]}')
           print(f'Verified wheel: {wheel.name}')
           PY
 
@@ -148,20 +298,20 @@ jobs:
           docker run --rm \
             -e MANYLINUX_IMAGE="${{ matrix.manylinux-image }}" \
             -e PYBIN="${PYBIN}" \
+            -e PYTHONDONTWRITEBYTECODE="1" \
             -v "${PWD}:/project" \
             -w /project \
             "${IMAGE}" \
             bash -lc '
               set -euxo pipefail
               test -x "${PYBIN}/python"
-              "${PYBIN}/python" -m pip install --upgrade pip
+              "${PYBIN}/python" -B -m pip install --upgrade pip
               if [ "${MANYLINUX_IMAGE}" = "manylinux2014" ]; then
-                "${PYBIN}/python" -m pip install --only-binary=:all: numpy scipy "pandas<2.3" xarray
+                "${PYBIN}/python" -B -m pip install --only-binary=:all: numpy scipy "pandas<2.3" xarray
               else
-                "${PYBIN}/python" -m pip install --only-binary=:all: numpy scipy pandas xarray
+                "${PYBIN}/python" -B -m pip install --only-binary=:all: numpy scipy pandas xarray
               fi
-              "${PYBIN}/python" -m pip install --force-reinstall --no-deps dist/*.whl
+              "${PYBIN}/python" -B -m pip install --force-reinstall --no-deps dist/*.whl
               cd /tmp
-              "${PYBIN}/python" /project/testing/smoke_runtime_wheel.py
+              "${PYBIN}/python" -B /project/testing/smoke_runtime_wheel.py
             '
-

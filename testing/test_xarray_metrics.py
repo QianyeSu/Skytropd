@@ -4,9 +4,9 @@ import re
 import numpy as np
 import pytest
 
-xr = pytest.importorskip("xarray")
-
 import skytropd as pyt
+
+xr = pytest.importorskip("xarray")
 
 _LAYER_PERCENT_METHOD = re.compile(
     r"^Psi_\d+(?:\.\d+)?_\d+(?:\.\d+)?_\d+(?:\.\d+)?Perc(?:_(?:center2d|profile))?$",
