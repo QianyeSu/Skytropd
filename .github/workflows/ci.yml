@@ -135,10 +135,12 @@ jobs:
           test -n "${C_BIN}"
           test -n "${F_BIN}"
           echo "${GCC_BIN_DIR}" >> "$GITHUB_PATH"
-          echo "CC=${C_BIN}" >> "$GITHUB_ENV"
-          echo "FC=${F_BIN}" >> "$GITHUB_ENV"
-          echo "F77=${F_BIN}" >> "$GITHUB_ENV"
-          echo "F90=${F_BIN}" >> "$GITHUB_ENV"
+          {
+            echo "CC=${C_BIN}"
+            echo "FC=${F_BIN}"
+            echo "F77=${F_BIN}"
+            echo "F90=${F_BIN}"
+          } >> "$GITHUB_ENV"
 
       - name: Install Windows MSYS2 toolchain
         if: runner.os == 'Windows'
@@ -202,6 +204,7 @@ jobs:
           python -B -m delvewheel repair --add-path "$env:UCRT_BIN" -w dist $whl
           $repaired = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
           python -B -m pip install --no-deps --force-reinstall $repaired
+          Rename-Item skytropd _skytropd_src
 
       - name: Run tests
         run: python -B -m pytest -q -p no:cacheprovider ${{ env.PYTEST_ARGS }}
