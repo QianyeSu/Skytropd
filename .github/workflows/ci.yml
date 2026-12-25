@@ -48,7 +48,7 @@ jobs:
       - name: Static type check with Mypy
         run: |
           set -euo pipefail
-          python -B -m pip install --upgrade pip mypy numpy xarray
+          python -B -m pip install --upgrade pip pyyaml mypy numpy xarray
           python -B -m mypy --config-file pyproject.toml --no-incremental --cache-dir /dev/null skytropd testing setup.py
 
       - name: Lint GitHub Actions workflows with actionlint
@@ -205,6 +205,8 @@ jobs:
           $repaired = (Get-ChildItem dist\*.whl | Select-Object -First 1).FullName
           python -B -m pip install --no-deps --force-reinstall $repaired
           Rename-Item skytropd _skytropd_src
+          $installedPkg = python -B -c "import pathlib, sysconfig; print(pathlib.Path(sysconfig.get_path('platlib')) / 'skytropd')"
+          Copy-Item -Recurse -Force ValidationData "$installedPkg\ValidationData"
 
       - name: Run tests
         run: python -B -m pytest -q -p no:cacheprovider ${{ env.PYTEST_ARGS }}
