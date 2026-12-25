@@ -1,7 +1,7 @@
 import numpy as np
 import xarray as xr
 from pandas import date_range
-import skytropd as pyt
+import skytropd  # noqa: F401
 from pathlib import Path
 
 # Validate metrics
@@ -36,8 +36,8 @@ def get_validated_metric(metric: str) -> xr.DataArray:
     xr.DataArray
         the validated metric data
     """
-    validated_metric = xr.open_dataset(metrics_dir / f"{metric}.nc")
-    validated_metric = validated_metric.to_array(dim="hemsph")
+    validated_ds = xr.open_dataset(metrics_dir / f"{metric}.nc")
+    validated_metric = validated_ds.to_array(dim="hemsph")
     if "DJF" in metric:
         start_date = "1978-12-01"
     elif "MAM" in metric:

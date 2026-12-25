@@ -1,7 +1,7 @@
 ﻿# Written by Ori Adam Mar.21.2017
 # Edited by Alison Ming Jul.4.2017
 # rewrite for readability/vectorization - sjs 1.27.22
-from typing import Optional, Tuple, Callable, Union
+from typing import Any, Callable, Optional, Tuple, Union
 import warnings
 from functools import wraps
 from inspect import signature
@@ -12,7 +12,6 @@ try:
     from scipy.integrate import cumulative_trapezoid as cumtrapz
 except ImportError:
     from scipy.integrate import cumtrapz
-from scipy.interpolate import interp1d
 from scipy.signal import fftconvolve
 from .functions import (
     find_nearest,
@@ -29,7 +28,7 @@ KAPPA = 287.04 / 1005.7
 try:
     trapezoid = np.trapezoid
 except AttributeError:
-    trapezoid = np.trapz
+    trapezoid = getattr(np, "trapz")
 
 
 def _metric_code_from_name(func_name: str) -> str:
@@ -138,11 +137,11 @@ def hemisphere_handler(
         if metric_code == "TPB":
             Z = kwargs.pop("Z", None)
         # now we just split by hemisphere and apply as if the data was for the NH
-        Phi_list = []
+        Phi_list: list[Any] = []
         if (lat < -20.0).any():
             # let's make sure we include the equator point just in case
             SHmask = lat < 0.5
-            SHarr_mask = [slice(None)] * arr.ndim
+            SHarr_mask: list[Any] = [slice(None)] * arr.ndim
             SHarr_mask[lat_axis] = SHmask
             if Z is not None:
                 kwargs["Z"] = Z[tuple(SHarr_mask)]
@@ -165,7 +164,7 @@ def hemisphere_handler(
                 Phi_list[0] *= -1.0
         if (lat > 20.0).any():
             NHmask = lat > -0.5
-            NHarr_mask = [slice(None)] * arr.ndim
+            NHarr_mask: list[Any] = [slice(None)] * arr.ndim
             NHarr_mask[lat_axis] = NHmask
             if Z is not None:
                 kwargs["Z"] = Z[tuple(NHarr_mask)]
@@ -184,7 +183,7 @@ def hemisphere_handler(
                 Phi_list = [item for pair in Phi_list for item in pair]
                 if len(Phi_list) == 4:
                     Phi_list[1], Phi_list[2] = Phi_list[2], Phi_list[1]
-        return tuple(Phi_list)  # type: ignore
+        return tuple(Phi_list)
 
     return wrapped_metric_func
 
@@ -748,12 +747,13 @@ def TropD_Metric_OLR(
         olr_max = olr[..., subpolar_mask].max(axis=-1)[..., None]
 
         # set cutoff dependent on method
+        cutoff_val: Union[float, np.ndarray, None] = Cutoff
         if method == "250W":
-            Cutoff = 250.0
+            cutoff_val = 250.0
         elif method == "20W":
-            Cutoff = olr_max - 20.0
+            cutoff_val = olr_max - 20.0
         elif method == "10Perc":
-            Cutoff = 0.9 * olr_max
+            cutoff_val = 0.9 * olr_max
 
         # identify regions poleward of the OLR max in both hemispheres
         mask = (lat > eq_boundary) & (lat < polar_boundary)
@@ -763,7 +763,7 @@ def TropD_Metric_OLR(
         olr = np.where(max_mask, olr[..., mask], np.nan)
 
         # get latitude where OLR falls below cutoff poleward of tropical max
-        Phi = TropD_Calculate_ZeroCrossing(olr - Cutoff, lat[mask])
+        Phi = TropD_Calculate_ZeroCrossing(olr - cutoff_val, lat[mask])
     # these methods don't need to find a threshold after
     # the OLR max, just need the max
     elif method in ["max", "peak"]:

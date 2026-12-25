@@ -5,7 +5,7 @@ import numpy as np
 try:
     import xarray as xr
 except ImportError:  # pragma: no cover - exercised only when xarray is absent.
-    xr = None
+    xr = None  # type: ignore[assignment]
 
 from scipy.io import netcdf_file
 

@@ -128,7 +128,8 @@ class MetricAccessor:
         )
 
         if method_used == "fit":
-            metric_maxs = xr.concat(metric_output[nhems:], dim="hemsph")  # type: ignore
+            assert isinstance(metric_output, tuple)
+            metric_maxs = xr.concat(metric_output[nhems:], dim="hemsph")
             metric_maxs.attrs = {
                 "long_name": self.metric_name.upper() + " metric max",
                 "unit": self._obj.attrs.get("unit", "m.s-1"),
